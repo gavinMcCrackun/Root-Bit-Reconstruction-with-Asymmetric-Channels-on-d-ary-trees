@@ -1,0 +1,159 @@
+name: Lean 4 Full Verification
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['README.md', 'paper_draft/**']
+  workflow_dispatch:
+
+jobs:
+  build-and-verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Free disk space and add swap on GitHub runner
+        run: |
+          echo "=== Disk before cleanup ==="
+          df -h
+          sudo rm -rf \
+            /usr/local/lib/android \
+            /usr/share/dotnet \
+            /opt/ghc \
+            /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/boost \
+            /usr/share/swift
+          echo "=== Disk after cleanup ==="
+          df -h
+          sudo fallocate -l 6G /swapfile_lean || sudo dd if=/dev/zero of=/swapfile_lean bs=1M count=6144 status=none
+          sudo chmod 600 /swapfile_lean
+          sudo mkswap /swapfile_lean
+          sudo swapon /swapfile_lean
+          free -h
+          df -h
+
+      - name: Install elan and Lean toolchain
+        run: |
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/elan" toolchain install "$(cat lean-toolchain)"
+          "$HOME/.elan/bin/lean" --version
+
+      - name: Fetch Mathlib prebuilt cache
+        run: |
+          lake exe cache get
+          rm -rf "$HOME/.cache/mathlib"
+          df -h
+
+      - name: Build Foundation & KSLine sequentially (memory-safe)
+        run: |
+          lake build Foundation
+          for tgt in \
+            KSLine.ShiftedRGCommon \
+            KSLine.ShiftedRGD3Kernels \
+            KSLine.ShiftedRGD4Chalkboard \
+            KSLine.ShiftedRGAllD5Analytic \
+            KSLine; do
+            echo "=== Building $tgt ==="
+            lake build "$tgt"
+          done
+
+      - name: Build CurvedPhaseBoundary, WeakerBounds, Computable & MainTheorems sequentially (memory-safe)
+        run: |
+          for tgt in \
+            CurvedPhaseBoundary.CurvedWingOnBoundaryEstimable \
+            CurvedPhaseBoundary.CurvedWingDetachmentAllD \
+            CurvedPhaseBoundary.ForwardKLCuspUpper \
+            CurvedPhaseBoundary.ForwardKLCuspUpperAllD \
+            CurvedPhaseBoundary.BlackwellContinuityAllD \
+            CurvedPhaseBoundary.BesselCusp \
+            CurvedPhaseBoundary.CuspUpperBesselAllD.AnalyticCore \
+            CurvedPhaseBoundary.CuspBesselLowerAllD \
+            CurvedPhaseBoundary.CuspUpperBesselAllD.Core \
+            CurvedPhaseBoundary.CuspUpperBesselAllD.Volterra \
+            CurvedPhaseBoundary.CuspUpperBesselAllD \
+            CurvedPhaseBoundary.TricriticalCurvatureAllD \
+            CurvedPhaseBoundary.TricriticalPhase2AllD \
+            CurvedPhaseBoundary.TricriticalPhase1TrapAllD \
+            CurvedPhaseBoundary.TricriticalUpperCurvatureD2 \
+            CurvedPhaseBoundary.TricriticalUpperCurvatureD3 \
+            CurvedPhaseBoundary.TricriticalUpperCurvatureD4 \
+            CurvedPhaseBoundary.TricriticalUpperCurvatureAllD5 \
+            CurvedPhaseBoundary.NonAlgebraicAndNonDFinite \
+            CurvedPhaseBoundary.RootBitTranscendenceAllD \
+            CurvedPhaseBoundary \
+            WeakerBounds \
+            Computable.GravityWellCompletenessAllD \
+            Computable.ComputableBoundaryAllD \
+            Computable \
+            MainTheorems; do
+            echo "=== Building $tgt ==="
+            lake build "$tgt"
+          done
+
+      - name: Final full lake build check
+        run: lake build
+
+      - name: Audit axioms for all Rows 0-8 unified flagship theorems
+        run: |
+          cat << 'EOF' | lake env lean --stdin
+          import Foundation
+          import KSLine
+          import CurvedPhaseBoundary
+          import WeakerBounds
+          import Computable
+          import MainTheorems
+
+          -- Row 0: Definition bridge equivalences (stationary-prior reconstruction & Bayes advantage)
+          #print axioms RootBitEstimationD.estimableD_iff_stationaryPostL1
+          #print axioms RootBitEstimationD.estimableD_iff_stationaryJointProdTV
+          #print axioms RootBitEstimationD.estimableD_iff_stationaryBayesL2Adv
+          #print axioms RootBitEstimationD.estimableD_iff_uniformBayesAdv
+
+          -- Row 1: Unified KS-line tightness (all d >= 2: d=2, d=3, d=4, and uniform d>=5)
+          #print axioms CataloguedProofsAllD.MainTheorems.not_estimableD_ks_closed_segment
+          #print axioms CataloguedProofsAllD.MainTheorems.not_estimableD_ks_of_ratio_le_tricritical
+          #print axioms CataloguedProofsAllD.MainTheorems.estimableD_on_KS_iff
+
+          -- Row 2: Unified Blackwell monotonicity, global continuity & pCritD = pKS_D (all d >= 2)
+          #print axioms CataloguedProofsAllD.BlackwellContinuityAllD.estimableD_mono
+          #print axioms CataloguedProofsAllD.BlackwellContinuityAllD.estimableD_of_zChannel
+          #print axioms CataloguedProofsAllD.BlackwellContinuityAllD.pCritD_sub_le_lipschitz_all_d
+          #print axioms CataloguedProofsAllD.BlackwellContinuityAllD.pCritD_sub_ge_strict_all_d
+          #print axioms CataloguedProofsAllD.BlackwellContinuityAllD.continuousAt_pCritD_all_d
+          #print axioms CataloguedProofsAllD.MainTheorems.continuousOn_pCritD
+          #print axioms CataloguedProofsAllD.MainTheorems.pCritD_strictAnti
+          #print axioms CataloguedProofsAllD.MainTheorems.pCritD_eq_pKS_iff
+          #print axioms CataloguedProofsAllD.MainTheorems.continuousAt_pCritD_qStarD
+
+          -- Row 3: Curved phase-boundary on-boundary estimability (all d >= 2)
+          #print axioms CataloguedProofsAllD.MainTheorems.estimableD_curved_wing_boundary
+          #print axioms CataloguedProofsAllD.MainTheorems.estimableD_at_pCritD_of_lt_qStarD
+
+          -- Row 4: Detachment strictly past tricritical point (all d >= 2)
+          #print axioms CataloguedProofsAllD.MainTheorems.pCritD_gt_pKS_of_lt_qStarD
+
+          -- Row 5: Exact Bessel J0 cusp asymptotics (all d >= 2)
+          #print axioms CataloguedProofsAllD.CuspBesselLowerAllD.pCritD_bessel_cusp_lower_bound_all_d
+          #print axioms CataloguedProofsAllD.MainTheorems.pCritD_cusp_exact_limit
+
+          -- Row 6: Unified exact quadratic tricritical curvature (all d >= 2)
+          #print axioms CataloguedProofsAllD.MainTheorems.pCritD_tricritical_lower_asymptotic
+          #print axioms CataloguedProofsAllD.MainTheorems.pCritD_tricritical_upper_asymptotic
+          #print axioms CataloguedProofsAllD.MainTheorems.pCritD_tricritical_curvature_limit
+
+          -- Row 7: Non-algebraicity & non-D-finiteness (all d >= 2)
+          #print axioms CataloguedProofsAllD.MainTheorems.pCritD_not_algebraic_and_not_dFinite
+
+          -- Row 8: Uniform all-d >= 2 Turing computability & halting certification
+          #print axioms CataloguedProofsAllD.ComputableBoundaryAllD.upperCertAllD_complete_iff
+          #print axioms CataloguedProofsAllD.ComputableBoundaryAllD.lorenzDominatesQ_iff_degrades
+          #print axioms CataloguedProofsAllD.ComputableBoundaryAllD.lowerCertAllD_sound
+          #print axioms CataloguedProofsAllD.ComputableBoundaryAllD.lowerCertAllD_complete
+          #print axioms CataloguedProofsAllD.MainTheorems.approxPCritAllD
+          #print axioms CataloguedProofsAllD.MainTheorems.approxPCritAllD_spec
+          EOF
